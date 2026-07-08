@@ -157,6 +157,7 @@ class TestOptions {
   var seed = 2
   var jtagRemote = false
   var spawnProcess = Option.empty[String]
+  var lastCovSum = BigInt(0) // hier_cov: latest io_hierCovSum sampled during the run (fuzzer reward)
 
   def getTestName() = testName.getOrElse("test")
 
@@ -212,17 +213,10 @@ class TestOptions {
     val cd = dut.clockDomain.withSyncReset()
     cd.forkStimulus(10)
     simSpeedPrinter.foreach(cd.forkSimSpeedPrinter)
-    // hier_cov functional probe: sample the injected io_hierCovSum as the core runs.
+    // hier_cov: sample the injected io_hierCovSum; expose the latest value (fuzzer reward).
     dut.getAllIo.find(_.getName() == "io_hierCovSum").foreach { s =>
       val u = s.asInstanceOf[UInt]
-      fork {
-        var last = BigInt(-1)
-        while (true) {
-          cd.waitSampling(5)
-          val v = u.toBigInt
-          if (v != last) { println(s"[hiercov] io_hierCovSum=$v"); last = v }
-        }
-      }
+      fork { while (true) { cd.waitSampling(5); lastCovSum = u.toBigInt } }
     }
 
     failAfter.foreach(delayed(_)(simFailure("Reached Timeout")))
