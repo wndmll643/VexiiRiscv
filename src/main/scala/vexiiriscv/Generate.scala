@@ -22,7 +22,23 @@ import scala.collection.mutable.ArrayBuffer
 // Generates VexiiRiscv verilog using command line arguments
 object Generate extends App {
   val param = new ParamSimple()
-  val sc = SpinalConfig()
+  // hier_cov backend: register the SpinalHDL netlist coverage phase when HIERCOV is set.
+  // Default (unset) => baseline, byte-identical Verilog. See docs/design/spinalhdl_hiercov_backend_20260708.md
+  val sc = {
+    val c = SpinalConfig()
+    if (sys.env.contains("HIERCOV")) {
+      // Insert LATE — right before PhaseVerilog — so signal names are allocated and
+      // widths inferred (the SpinalHDL analog of running on FIRRTL LowForm). The default
+      // transformationPhases slot runs before naming/InferWidth, which is too early.
+      val variant = sys.env.getOrElse("HIERCOV_VARIANT", "ctrl_bucket_tree")
+      c.phasesInserters += { (phases: scala.collection.mutable.ArrayBuffer[spinal.core.internals.Phase]) =>
+        val idx = phases.indexWhere(_.isInstanceOf[spinal.core.internals.PhaseVerilog])
+        val at = if (idx < 0) phases.length else idx
+        phases.insert(at, new spinal.lib.hiercov.HierCovPhase(variant))
+      }
+    }
+    c
+  }
   val regions = ArrayBuffer[PmaRegion]()
   val analysis = new AnalysisUtils
   var reportModel = false
