@@ -44,3 +44,7 @@ lazy val spinalHdlCore = ProjectRef(file(spinalHdlPath), "core")
 lazy val spinalHdlLib = ProjectRef(file(spinalHdlPath), "lib")
 
 fork := true
+// hier_cov: the SpinalSim sim thread (a JvmThread) uses -Xss for its native stack.
+// The hier_cov-instrumented core's wide combinational eval needs a large stack, so
+// bump it here (default ~8MB SIGSEGVs the Verilator eval at full 4096-bucket resolution).
+javaOptions ++= Seq("-Xss1g", "-Xmx8g")

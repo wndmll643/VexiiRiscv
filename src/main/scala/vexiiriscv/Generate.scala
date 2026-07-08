@@ -27,14 +27,15 @@ object Generate extends App {
   val sc = {
     val c = SpinalConfig()
     if (sys.env.contains("HIERCOV")) {
-      // Insert LATE — right before PhaseVerilog — so signal names are allocated and
-      // widths inferred (the SpinalHDL analog of running on FIRRTL LowForm). The default
-      // transformationPhases slot runs before naming/InferWidth, which is too early.
+      // Insert the instrumenting pass AFTER naming (PhaseNameNodesByReflection) but
+      // BEFORE PhaseInferWidth: names are available for name-prefix scope grouping,
+      // and the coverage hardware it adds gets width-inferred + named by the pending
+      // pipeline passes. (Analysis needs names => late; injection needs pre-InferWidth.)
       val variant = sys.env.getOrElse("HIERCOV_VARIANT", "ctrl_bucket_tree")
       c.phasesInserters += { (phases: scala.collection.mutable.ArrayBuffer[spinal.core.internals.Phase]) =>
-        val idx = phases.indexWhere(_.isInstanceOf[spinal.core.internals.PhaseVerilog])
+        val idx = phases.indexWhere(_.isInstanceOf[spinal.core.internals.PhaseInferWidth])
         val at = if (idx < 0) phases.length else idx
-        phases.insert(at, new spinal.lib.hiercov.HierCovPhase(variant))
+        phases.insert(at, new spinal.lib.hiercov.HierCovInstrumentPhase(variant))
       }
     }
     c

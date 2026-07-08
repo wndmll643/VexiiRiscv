@@ -92,6 +92,13 @@ object TestBench extends App {
     val testOpt = new TestOptions()
 
     val genConfig = SpinalConfig()
+    if (sys.env.contains("HIERCOV")) { // instrument the simulated core too (functional check)
+      val hcovVariant = sys.env.getOrElse("HIERCOV_VARIANT", "ctrl_bucket_tree")
+      genConfig.phasesInserters += { (phases: scala.collection.mutable.ArrayBuffer[spinal.core.internals.Phase]) =>
+        val i = phases.indexWhere(_.isInstanceOf[spinal.core.internals.PhaseInferWidth])
+        phases.insert(if (i < 0) phases.length else i, new spinal.lib.hiercov.HierCovInstrumentPhase(hcovVariant))
+      }
+    }
     val simConfig = SpinalSimConfig()
     simConfig.withTestFolder
     simConfig.withConfig(genConfig)
@@ -205,6 +212,18 @@ class TestOptions {
     val cd = dut.clockDomain.withSyncReset()
     cd.forkStimulus(10)
     simSpeedPrinter.foreach(cd.forkSimSpeedPrinter)
+    // hier_cov functional probe: sample the injected io_hierCovSum as the core runs.
+    dut.getAllIo.find(_.getName() == "io_hierCovSum").foreach { s =>
+      val u = s.asInstanceOf[UInt]
+      fork {
+        var last = BigInt(-1)
+        while (true) {
+          cd.waitSampling(5)
+          val v = u.toBigInt
+          if (v != last) { println(s"[hiercov] io_hierCovSum=$v"); last = v }
+        }
+      }
+    }
 
     failAfter.foreach(delayed(_)(simFailure("Reached Timeout")))
     passAfter.foreach(delayed(_)(simSuccess()))
