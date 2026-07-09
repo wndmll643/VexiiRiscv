@@ -28,9 +28,12 @@ import java.util.Scanner
  */
 object TestBenchServer extends App{
   val simConfig = SpinalSimConfig()
-  simConfig.withFstWave
+  // fuzzing server: skip the FST trace under HIERCOV_BITMAP (not needed for fuzzing;
+  // triage reruns via TestBench). The BOOM-style per-scope $writememh BlackBoxes do
+  // the bitmap dump, so no wide traced signal is involved.
+  if (!sys.env.contains("HIERCOV_BITMAP")) simConfig.withFstWave
   simConfig.withTestFolder
-  val genConfig = SpinalConfig(dontCareGenAsZero = true) //TODO dontCareGenAsZero = true required as verilator isn't deterministic on that :())
+  val genConfig = SpinalConfig(dontCareGenAsZero = true) //TODO dontCareGenAsZero required (verilator nondeterminism)
   if (sys.env.contains("HIERCOV")) { // instrument the served sim with hier_cov coverage
     val hcovVariant = sys.env.getOrElse("HIERCOV_VARIANT", "ctrl_bucket_tree")
     genConfig.phasesInserters += { (phases: scala.collection.mutable.ArrayBuffer[spinal.core.internals.Phase]) =>
@@ -54,6 +57,32 @@ object TestBenchServer extends App{
   }
 
   val compiled = simConfig.compile(VexiiRiscv(TestBench.paramToPlugins(param)))
+
+  /** Assemble the per-bucket coverage bitmap from the per-scope $writememh .hex files
+    * (written during the run by the HierCovBitmapDump BlackBoxes). Returns
+    * (totalBits, hexString) — the driver pads the hex to bmbits and OR-merges it into
+    * the shared covmap. Empty when HIERCOV_BITMAP is unset. */
+  def readCovBitmap(): (Int, String) = {
+    val layout = spinal.lib.hiercov.HierCovDump.layout
+    if (layout.isEmpty) return (0, "")
+    var v = BigInt(0)
+    for ((_, path, off, nbits) <- layout) {
+      val f = new java.io.File(path)
+      if (f.exists()) {
+        val src = scala.io.Source.fromFile(f)
+        try {
+          val lines = src.getLines().toArray
+          var i = 0
+          while (i < nbits && i < lines.length) {
+            if (lines(i).trim == "1") v = v.setBit(off + i)
+            i += 1
+          }
+        } finally src.close()
+      }
+    }
+    (spinal.lib.hiercov.HierCovDump.totalBits, v.toString(16))
+  }
+
   val serverSocket = new ServerSocket(8189)
   var i = 0
   println("Waiting for connections")
@@ -97,8 +126,12 @@ class TestBenchServerConnection(incoming: Socket, compiled : SimCompiled[VexiiRi
           Thread.sleep(100)
         }
       }
-      // machine-parseable result line for the fuzzer driver (io_hierCovSum = coverage reward)
-      out.println(s"RESULT verdict=$verdict covSum=${testOpt.lastCovSum}")
+      // machine-parseable result line for the fuzzer driver. covSum = scalar reward.
+      // bitmap = per-bucket bits (hex, bmbits wide) for covmap-mode reward: assembled
+      // host-side from the per-scope $writememh .hex files (BOOM-style), empty if
+      // HIERCOV_BITMAP unset. BigInt.toString(16) drops leading zeros -> driver pads to bmbits.
+      val (bmbits, bmhex) = TestBenchServer.readCovBitmap()
+      out.println(s"RESULT verdict=$verdict covSum=${testOpt.lastCovSum} bmbits=$bmbits bitmap=$bmhex")
     } catch {
       case e: InterruptedException =>
         throw new RuntimeException(e)

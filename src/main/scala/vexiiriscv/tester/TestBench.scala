@@ -158,6 +158,8 @@ class TestOptions {
   var jtagRemote = false
   var spawnProcess = Option.empty[String]
   var lastCovSum = BigInt(0) // hier_cov: latest io_hierCovSum sampled during the run (fuzzer reward)
+  var lastCovBitmap = BigInt(0) // hier_cov: latest io_hierCovBitmap (raw per-bucket bits) for covmap-mode
+  var covBitmapBits = 0         // width of io_hierCovBitmap (0 if not instrumented / HIERCOV_BITMAP unset)
 
   def getTestName() = testName.getOrElse("test")
 
@@ -218,6 +220,9 @@ class TestOptions {
       val u = s.asInstanceOf[UInt]
       fork { while (true) { cd.waitSampling(5); lastCovSum = u.toBigInt } }
     }
+    // hier_cov: the BOOM-style per-scope bitmap dump is self-triggered in hardware
+    // (a free-running counter pulses each $writememh BlackBox), so nothing to drive
+    // here — the host reads the .hex files after the run for covmap-mode reward.
 
     failAfter.foreach(delayed(_)(simFailure("Reached Timeout")))
     passAfter.foreach(delayed(_)(simSuccess()))
