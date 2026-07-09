@@ -83,9 +83,15 @@ object TestBenchServer extends App{
     (spinal.lib.hiercov.HierCovDump.totalBits, v.toString(16))
   }
 
-  val serverSocket = new ServerSocket(8189)
+  // Per-worker isolation: each worker runs its own server (own port + own
+  // HIERCOV_BITMAP_DIR baked into the .hex paths). simLock serializes connections
+  // within a server — SpinalSim runs one sim at a time on the shared compiled model
+  // and the per-scope .hex files are shared, so a concurrent connection would clash.
+  val simLock = new Object()
+  val port = sys.env.get("HIERCOV_PORT").map(_.trim.toInt).getOrElse(8189)
+  val serverSocket = new ServerSocket(port)
   var i = 0
-  println("Waiting for connections")
+  println(s"Waiting for connections on port $port")
   while (true) {
     val incoming = serverSocket.accept
     new TestBenchServerConnection(incoming, compiled)
@@ -113,6 +119,8 @@ class TestBenchServerConnection(incoming: Socket, compiled : SimCompiled[VexiiRi
         testOpt.addOptions(this)
       }.parse(args, ()).nonEmpty)
       var verdict = "clean"
+      // serialize: one sim at a time on the shared model + shared .hex files
+      TestBenchServer.simLock.synchronized {
       Console.withOut(outputStream) {
         Console.withErr(outputStream) {
           try { testOpt.test(compiled) }
@@ -132,6 +140,7 @@ class TestBenchServerConnection(incoming: Socket, compiled : SimCompiled[VexiiRi
       // HIERCOV_BITMAP unset. BigInt.toString(16) drops leading zeros -> driver pads to bmbits.
       val (bmbits, bmhex) = TestBenchServer.readCovBitmap()
       out.println(s"RESULT verdict=$verdict covSum=${testOpt.lastCovSum} bmbits=$bmbits bitmap=$bmhex")
+      } // end simLock.synchronized
     } catch {
       case e: InterruptedException =>
         throw new RuntimeException(e)
