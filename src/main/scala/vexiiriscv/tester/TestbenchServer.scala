@@ -30,13 +30,28 @@ object TestBenchServer extends App{
   val simConfig = SpinalSimConfig()
   simConfig.withFstWave
   simConfig.withTestFolder
-  simConfig.withConfig(SpinalConfig(dontCareGenAsZero = true)) //TODO dontCareGenAsZero = true required as verilator isn't deterministic on that :())
+  val genConfig = SpinalConfig(dontCareGenAsZero = true) //TODO dontCareGenAsZero = true required as verilator isn't deterministic on that :())
+  if (sys.env.contains("HIERCOV")) { // instrument the served sim with hier_cov coverage
+    val hcovVariant = sys.env.getOrElse("HIERCOV_VARIANT", "ctrl_bucket_tree")
+    genConfig.phasesInserters += { (phases: scala.collection.mutable.ArrayBuffer[spinal.core.internals.Phase]) =>
+      val i = phases.indexWhere(_.isInstanceOf[spinal.core.internals.PhaseInferWidth])
+      phases.insert(if (i < 0) phases.length else i, new spinal.lib.hiercov.HierCovInstrumentPhase(hcovVariant))
+    }
+  }
+  simConfig.withConfig(genConfig)
 
   val param = new ParamSimple()
   assert(new scopt.OptionParser[Unit]("TestBenchServer") {
     help("help").text("prints this usage text")
     param.addOptions(this)
   }.parse(args, ()).nonEmpty)
+
+  // hier_cov fuzzing: rvMutator emits RV64G (IMAFD) machine-mode programs, so the DUT
+  // must be RV64IMAFD to match Spike (else legal-in-Spike/illegal-in-DUT => false divergence).
+  if (sys.env.contains("HIERCOV")) {
+    param.xlen = 64
+    param.addISA("m", "a", "f", "d")
+  }
 
   val compiled = simConfig.compile(VexiiRiscv(TestBench.paramToPlugins(param)))
   val serverSocket = new ServerSocket(8189)
@@ -63,17 +78,27 @@ class TestBenchServerConnection(incoming: Socket, compiled : SimCompiled[VexiiRi
       out.println("got " + command)
       println("got " + command)
       val args = command.split("\\s+")
+      val testOpt = new TestOptions()
+      assert(new scopt.OptionParser[Unit]("VexiiRiscv") {
+        help("help").text("prints this usage text")
+        testOpt.addOptions(this)
+      }.parse(args, ()).nonEmpty)
+      var verdict = "clean"
       Console.withOut(outputStream) {
         Console.withErr(outputStream) {
-          val testOpt = new TestOptions()
-          assert(new scopt.OptionParser[Unit]("VexiiRiscv") {
-            help("help").text("prints this usage text")
-            testOpt.addOptions(this)
-          }.parse(args, ()).nonEmpty)
-          testOpt.test(compiled)
+          try { testOpt.test(compiled) }
+          catch {
+            case e: Throwable =>
+              val m = Option(e.getMessage).getOrElse("")
+              verdict = if (m.contains("Timeout")) "timeout"           // ran to cycle cap
+                        else if (m.contains("fail symbol")) "swfail"   // program-level
+                        else "mismatch"                                 // RVLS divergence -> candidate bug
+          }
           Thread.sleep(100)
         }
       }
+      // machine-parseable result line for the fuzzer driver (io_hierCovSum = coverage reward)
+      out.println(s"RESULT verdict=$verdict covSum=${testOpt.lastCovSum}")
     } catch {
       case e: InterruptedException =>
         throw new RuntimeException(e)
