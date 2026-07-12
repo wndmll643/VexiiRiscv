@@ -142,6 +142,7 @@ class TestOptions {
   var withRvls = new File("ext/rvls/build/apps/rvls.so").exists()
   var withRvlsCheck = withRvls
   var failAfter, passAfter = Option.empty[Long]
+  var noProgressTimeout = Option.empty[Long] // cycles with no new commit => clean finish (completion detect for stripped ELFs)
   var startSymbol = Option.empty[String]
   var startSymbolOffset = 0l
   val bins = ArrayBuffer[(Long, File)]()
@@ -183,6 +184,7 @@ class TestOptions {
     opt[Unit]("no-probe") action { (v, c) => withProbe = false; }
     opt[Unit]("no-rvls-check") action { (v, c) => withRvlsCheck = false;  }
     opt[Long]("fail-after") action { (v, c) => failAfter = Some(v) }
+    opt[Long]("no-progress-timeout") action { (v, c) => noProgressTimeout = Some(v) }
     opt[Long]("pass-after") action { (v, c) => passAfter = Some(v) }
     opt[Double]("sim-speed-printer") action { (v, c) => simSpeedPrinter = Some(v) }
     opt[Seq[String]]("load-bin").unbounded() action { (v, c) => bins += java.lang.Long.parseLong(v(0).replace("0x", ""), 16) -> new File(v(1)) }
@@ -253,6 +255,24 @@ class TestOptions {
     if (withRvlsCheck) probe.add(rvls)
     probe.enabled = withProbe
     probe.trace = false
+
+    // no-progress terminator: stripped ELFs (e.g. Cascade rocket programs) export no
+    // `pass` symbol, so the symbol watchpoint below is never installed and the only natural
+    // end is quiescence — the program reaches its final block, halts/wfi, and stops
+    // retiring. Treat "no new commit for `noProgressTimeout` cycles" as a clean finish so
+    // the run ends instead of burning the whole (now much larger) failAfter cap. Requires
+    // >=1 commit first, so a core that never retires is left to failAfter (a hang stays a
+    // timeout, not masked as clean). Any RVLS divergence still throws before this fires.
+    noProgressTimeout.foreach { npc =>
+      var lastCommitCycle = -1L
+      probe.commitsCallbacks += { (hartId, pc) => lastCommitCycle = probe.cycle }
+      fork {
+        while (true) {
+          cd.waitSampling(256)
+          if (lastCommitCycle >= 0 && probe.cycle - lastCommitCycle >= npc) simSuccess()
+        }
+      }
+    }
 
     // Things to enable when we want to collect traces
     val tracerFile = traceRvlsLog.option(new FileBackend(new File(currentTestPath(), "tracer.log")))

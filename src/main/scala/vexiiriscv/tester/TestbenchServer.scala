@@ -130,6 +130,8 @@ class TestBenchServerConnection(incoming: Socket, compiled : SimCompiled[VexiiRi
               verdict = if (m.contains("Timeout")) "timeout"           // ran to cycle cap
                         else if (m.contains("fail symbol")) "swfail"   // program-level
                         else "mismatch"                                 // RVLS divergence -> candidate bug
+              // surface the RVLS mismatch detail (getLastErrorMessage) for triage — swallowed before
+              if (verdict == "mismatch") println("RVLSERR " + m.replace('\n', '|'))
           }
           Thread.sleep(100)
         }
